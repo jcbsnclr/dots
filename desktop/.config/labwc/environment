@@ -18,5 +18,7 @@ XCURSOR_SIZE=24
 
 # input
 XKB_DEFAULT_LAYOUT=gb,ara
-XKB_DEFAULT_OPTIONS=caps:none,grp:rctrl_toggle
+# XKB_DEFAULT_OPTIONS (the layout toggle key) is set per host by
+# ~/.local/bin/labwc-run: labwc's environment file cannot branch per host,
+# and it overrides anything exported before labwc starts.
 

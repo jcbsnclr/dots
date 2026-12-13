@@ -145,7 +145,7 @@ linked) so this never lands in the repo.
 | File | Notes |
 | ---- | ----- |
 | `autostart` | user `gui` runlevel, `gsettings` dark colour scheme + cursor/icon theme (for GTK4/libadwaita and the settings portal), wallpaper (if present), `SSH_AUTH_SOCK`, ssh-agent (a stale agent socket is replaced) and `keepassxc-ssh-proxy` (log truncated per session), launches `~/.config/autostart/*.desktop` via `gtk-launch`, updates the D-Bus activation env. |
-| `environment` | Wayland hints (`MOZ_ENABLE_WAYLAND`, `SDL_VIDEODRIVER`, `_JAVA_AWT_WM_NONREPARENTING`), Qt (`QT_QPA_SYSTEM_ICON_THEME=breeze-dark`, `QT_STYLE_OVERRIDE=adwaita-dark`), cursor (`capitaine-cursors-dark`, 24), keyboard `gb,ara` with `caps:none` + `grp:rctrl_toggle`. |
+| `environment` | Wayland hints (`MOZ_ENABLE_WAYLAND`, `SDL_VIDEODRIVER`, `_JAVA_AWT_WM_NONREPARENTING`), Qt (`QT_QPA_SYSTEM_ICON_THEME=breeze-dark`, `QT_STYLE_OVERRIDE=adwaita-dark`), cursor (`capitaine-cursors-dark`, 24), keyboard `gb,ara` with `caps:none` (the layout toggle key itself is exported per host by `labwc-run`). |
 | `menu.xml` | Client menu (minimize/maximize/fullscreen/decorations/always-on-top/workspaces/close) and root menu (`apk upgrade` via `upgrade-helper`, suspend, power, reboot, firmware setup, exit). |
 | `rc.xml` | Input: flat accel `pointerSpeed 0.5` (1.5x), numlock on, 10 desktops, theme `gnoblin-labwc` (radius 5, font `APL386 Unicode` 11), window rules (KeePassXC snapped centre; pinentry border + on top; polkit agent fully decorated + on top), custom regions + mousebinds, and all keybinds below. |
 | `README` | Two-line pointer to `man labwc-config` / `man labwc-theme`. |
@@ -176,6 +176,10 @@ Keybinds (`W` = Super):
 Mouse: `W-Left` drag move, `W-Right` drag resize, `W`+scroll resize,
 titlebar scroll to shade, desktop scroll to switch workspace, desktop clicks
 open `root-menu`.
+
+Layout switching (`gb` ↔ `ara`) is XKB-level, not a labwc keybind: Right Ctrl
+toggles it, except on `ryzen-desktop` where Right Shift does (that keyboard has
+no right ctrl).
 
 ### XDG defaults
 
@@ -291,7 +295,7 @@ open `root-menu`.
 | `scratch-term` | Throwaway `foot` + `tmux` in a temp dir. |
 | `wmenu`, `wmenu-run` | Wrappers forcing the Adwaita-dark palette on `wmenu`/`wmenu-run`. |
 | `xdg-terminal-exec` | Minimal `xdg-terminal-exec`: runs `foot` (or `foot -e CMD`). |
-| `labwc-run` | Session launcher behind the `gui` alias: `dbus-run-session labwc`, then `openrc --user default` on exit so the `gui` services stop. |
+| `labwc-run` | Session launcher behind the `gui` alias: exports the host's `XKB_DEFAULT_OPTIONS` layout toggle (`grp:rctrl_toggle`, or `grp:rshift_toggle` on `ryzen-desktop`), then points `DBUS_SESSION_BUS_ADDRESS` at the `dbus` user service's `$XDG_RUNTIME_DIR/bus` and starts `labwc` on it (no private `dbus-run-session` bus, so waybar's tray host and the apps share one bus); on exit `openrc --user default` stops the `gui` services. |
 
 `wl-inhibit` (a small Wayland idle-inhibitor) is built from
 `desktop/.local/src/wl-inhibit.c`; the binary itself is not tracked:

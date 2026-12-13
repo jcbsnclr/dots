@@ -24,6 +24,59 @@ ps1_prompt_char() {
 
 export PS1='\[$(__osc_prompt_command)\]\[$(ps1_prompt_colour)\][\u@\h \w]\[$ANSI_REGULAR\] $(ps1_prompt_char) '
 
+# A tmux server or long-lived shell can keep a dead DBUS_SESSION_BUS_ADDRESS
+# after the GUI session restarts. Prefer a live bus that owns the Secret
+# Service, otherwise any live session bus, so gpg/pinentry and libsecret
+# clients can find KeePassXC again.
+if [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] && command -v gdbus >/dev/null 2>&1; then
+  __dbus_secrets() {
+    DBUS_SESSION_BUS_ADDRESS=$1 gdbus call --session \
+      --dest org.freedesktop.DBus \
+      --object-path /org/freedesktop/DBus \
+      --method org.freedesktop.DBus.GetNameOwner org.freedesktop.secrets \
+      >/dev/null 2>&1
+  }
+
+  __dbus_alive() {
+    DBUS_SESSION_BUS_ADDRESS=$1 gdbus call --session \
+      --dest org.freedesktop.DBus \
+      --object-path /org/freedesktop/DBus \
+      --method org.freedesktop.DBus.Peer.Ping \
+      >/dev/null 2>&1
+  }
+
+  if ! __dbus_secrets "$DBUS_SESSION_BUS_ADDRESS"; then
+    __dbus_addr=
+    __dbus_candidates=
+    if [ -n "${XDG_RUNTIME_DIR:-}" ]; then
+      __dbus_candidates="$XDG_RUNTIME_DIR/bus $XDG_RUNTIME_DIR/dbus-*"
+    fi
+    __dbus_candidates="$__dbus_candidates /tmp/dbus-*"
+
+    for __dbus_sock in $__dbus_candidates; do
+      [ -S "$__dbus_sock" ] && [ -O "$__dbus_sock" ] || continue
+      __dbus_addr="unix:path=$__dbus_sock"
+      __dbus_secrets "$__dbus_addr" && break
+      __dbus_addr=
+    done
+
+    if [ -z "$__dbus_addr" ] && ! __dbus_alive "$DBUS_SESSION_BUS_ADDRESS"; then
+      for __dbus_sock in $__dbus_candidates; do
+        [ -S "$__dbus_sock" ] && [ -O "$__dbus_sock" ] || continue
+        __dbus_addr="unix:path=$__dbus_sock"
+        __dbus_alive "$__dbus_addr" && break
+        __dbus_addr=
+      done
+    fi
+
+    if [ -n "$__dbus_addr" ]; then
+      export DBUS_SESSION_BUS_ADDRESS="$__dbus_addr"
+    fi
+    unset __dbus_addr __dbus_candidates __dbus_sock
+  fi
+  unset -f __dbus_secrets __dbus_alive
+fi
+
 # local sessions prefer the KeePassXC unlock proxy, then the real agent.
 # A socket file can outlive its process, so probe it with a bare connect
 # (never an agent request: the proxy treats REQUEST_IDENTITIES with no keys
