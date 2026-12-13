@@ -136,7 +136,7 @@ linked) so this never lands in the repo.
 | `mlo` | `mullvad relay set location <CODE> && mullvad reconnect`. |
 | `newsboat-browser` | Newsboat URL dispatcher: YouTube (`www.`/`m.`/bare `youtube.com`, `youtu.be`) → `mpv`, everything else → `firefox`, with a `notify-send` toast. |
 | `np-rss` | Convert a NewPipe subscriptions export into RSS URLs (adds the `youtube` tag); needs `jq`. |
-| `pinentry-keepassxc` | GPG pinentry wrapper: when the KeePassXC Secret Service collection is locked, raises and unlocks it via `gdbus` (using `wlrctl` when available), then execs `pinentry-qt` so its libsecret cache lookup runs normally. Needs `gdbus`, `timeout`, `pinentry-qt`. |
+| `pinentry-keepassxc` | GPG pinentry wrapper: resolves the Secret Service alias to the real collection, raises KeePassXC when the collection is locked, starts the unlock prompt, waits for the collection to report unlocked (KeePassXC's `Prompt.Prompt` returns before the dialog is answered), then execs `pinentry-qt` so its libsecret cache lookup runs normally. Starts KeePassXC when the Secret Service is not running. Needs `gdbus`, `pinentry-qt`; optionally `wlrctl` and `keepassxc`. |
 
 ## Package: `desktop`
 
@@ -317,10 +317,15 @@ private keys, `random_seed`, and revocation certificates are ignored via
 The GPG passphrase is cached by GnuPG Pinentry in KeePassXC's Secret Service
 as an item named `GnuPG: n/<keygrip>` with schema `org.gnupg.Passphrase`, so
 signing normally only shows KeePassXC's access-confirmation prompt. If the
-database is locked, the wrapper raises and unlocks it first; once unlocked,
-`pinentry-qt` reads the cached passphrase and signing continues without
-copying anything by hand. Cancelling the unlock falls back to the normal
-`pinentry-qt` passphrase dialog.
+database is locked, the wrapper raises it, starts the Secret Service unlock
+prompt, and waits for the collection to report unlocked before starting
+`pinentry-qt` (KeePassXC's `Prompt.Prompt` returns immediately, so polling
+`Locked` is required). Once unlocked, `pinentry-qt` reads the cached
+passphrase and signing continues without copying anything by hand.
+Cancelling the unlock falls back to the normal `pinentry-qt` passphrase
+dialog. The wrapper resolves `ReadAlias("default")` instead of using the
+alias object path directly, working around KeePassXC 2.7.12 losing that path
+when another database has been opened and closed.
 
 ## Package: `attic` (not deployed)
 
@@ -386,7 +391,9 @@ Core desktop:
 - xdg-desktop-portal + xdg-desktop-portal-gtk, lxqt-policykit
 - `wlrctl`, `libnotify`, `dbus` (`notify-send`/`dbus-send`) — SSH unlock proxy
   and GPG pinentry wrapper
-- `gdbus` (glib) — GPG pinentry wrapper; `timeout` (busybox) bounds the unlock
+- `gdbus` (glib) — GPG pinentry wrapper; `wlrctl` (optional) dismisses a
+  cancelled unlock promptly and `keepassxc` (optional) is started when the
+  Secret Service is not running
 - `nc` (netcat-openbsd) or `python3` — connect-only agent socket probe in
   `.rc.sh`; `python3` — `keepassxc-ssh-proxy`
 - `keepassxc` with browser integration, SSH agent and Secret Service

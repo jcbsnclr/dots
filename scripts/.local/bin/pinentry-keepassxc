@@ -5,51 +5,218 @@
 # the Secret Service (GnuPG Pinentry stores an item named
 # "GnuPG: n/<keygrip>" with schema org.gnupg.Passphrase). That lookup only
 # works while the database is unlocked. When it is locked, wake KeePassXC
-# first so its unlock dialog is visible, then exec pinentry-qt, which does
-# the normal cache lookup and access-confirmation prompt.
+# first, wait for the collection to actually unlock, then exec pinentry-qt,
+# which does the normal cache lookup and access-confirmation prompt.
+#
+# KeePassXC's Prompt.Prompt method returns immediately; the result arrives
+# asynchronously via Prompt.Completed. Do not rely on that call blocking.
 
 fallback=/usr/bin/pinentry-qt
-alias_path=/org/freedesktop/secrets/aliases/default
+service=org.freedesktop.secrets
+service_path=/org/freedesktop/secrets
 
-# No session bus (console login, cron, ...): nothing to unlock.
+# No session bus or gdbus (console login, cron, ...): nothing to unlock.
 if ! command -v gdbus >/dev/null 2>&1; then
 	exec "$fallback" "$@"
 fi
 
+bus_has_secrets() {
+	[ -n "$1" ] || return 1
+	DBUS_SESSION_BUS_ADDRESS=$1 gdbus call --session \
+		--dest org.freedesktop.DBus \
+		--object-path /org/freedesktop/DBus \
+		--method org.freedesktop.DBus.GetNameOwner org.freedesktop.secrets \
+		>/dev/null 2>&1
+}
+
+bus_alive() {
+	[ -n "$1" ] || return 1
+	DBUS_SESSION_BUS_ADDRESS=$1 gdbus call --session \
+		--dest org.freedesktop.DBus \
+		--object-path /org/freedesktop/DBus \
+		--method org.freedesktop.DBus.Peer.Ping \
+		>/dev/null 2>&1
+}
+
+# gpg-agent passes the calling client's environment to pinentry. A tmux
+# server that survived a GUI-session restart still has the old, dead
+# DBUS_SESSION_BUS_ADDRESS, so pinentry-qt would never see KeePassXC.
+# Recover the live bus before doing anything else.
+select_bus() {
+	if [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] &&
+		bus_has_secrets "$DBUS_SESSION_BUS_ADDRESS"; then
+		return 0
+	fi
+
+	current_alive=0
+	if [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] &&
+		bus_alive "$DBUS_SESSION_BUS_ADDRESS"; then
+		current_alive=1
+	fi
+
+	candidates=
+	if [ -n "${XDG_RUNTIME_DIR:-}" ]; then
+		candidates="$XDG_RUNTIME_DIR/bus $XDG_RUNTIME_DIR/dbus-*"
+	fi
+	candidates="$candidates /tmp/dbus-*"
+
+	for sock in $candidates; do
+		[ -S "$sock" ] && [ -O "$sock" ] || continue
+		addr="unix:path=$sock"
+		if bus_has_secrets "$addr"; then
+			DBUS_SESSION_BUS_ADDRESS=$addr
+			export DBUS_SESSION_BUS_ADDRESS
+			return 0
+		fi
+	done
+
+	[ "$current_alive" -eq 1 ] && return 0
+
+	for sock in $candidates; do
+		[ -S "$sock" ] && [ -O "$sock" ] || continue
+		addr="unix:path=$sock"
+		if bus_alive "$addr"; then
+			DBUS_SESSION_BUS_ADDRESS=$addr
+			export DBUS_SESSION_BUS_ADDRESS
+			return 0
+		fi
+	done
+
+	return 1
+}
+
+if ! select_bus; then
+	exec "$fallback" "$@"
+fi
+
+# Resolve the alias to the real collection object. KeePassXC 2.7.12 can lose
+# /org/freedesktop/secrets/aliases/default after another database has been
+# opened and closed, so never address the alias path directly.
+resolve_collection() {
+	gdbus call --session \
+		--dest "$service" \
+		--object-path "$service_path" \
+		--method org.freedesktop.Secret.Service.ReadAlias default 2>/dev/null |
+		sed -n "s/^.*objectpath '\([^']*\)'.*$/\1/p"
+}
+
+first_collection() {
+	gdbus call --session \
+		--dest "$service" \
+		--object-path "$service_path" \
+		--method org.freedesktop.DBus.Properties.Get \
+		org.freedesktop.Secret.Service Collections 2>/dev/null |
+		sed -n "s/^.*objectpath '\([^']*\)'.*$/\1/p"
+}
+
+service_running() {
+	gdbus call --session \
+		--dest org.freedesktop.DBus \
+		--object-path /org/freedesktop/DBus \
+		--method org.freedesktop.DBus.GetNameOwner "$service" \
+		>/dev/null 2>&1
+}
+
+collection=$(resolve_collection)
+[ -n "$collection" ] && [ "$collection" != / ] || collection=
+if [ -z "$collection" ]; then
+	collection=$(first_collection)
+	[ -n "$collection" ] && [ "$collection" != / ] || collection=
+fi
+
+# KeePassXC is not running (or has not claimed the Secret Service yet).
+# Give it a chance to start, otherwise pinentry-qt can only ask for the
+# passphrase by hand.
+if [ -z "$collection" ] && ! service_running &&
+	command -v keepassxc >/dev/null 2>&1; then
+	keepassxc >/dev/null 2>&1 &
+	i=0
+	while [ "$i" -lt 20 ]; do
+		sleep 0.25
+		collection=$(resolve_collection)
+		[ -n "$collection" ] && [ "$collection" != / ] && break
+		collection=$(first_collection)
+		[ -n "$collection" ] && [ "$collection" != / ] && break
+		collection=
+		i=$((i + 1))
+	done
+fi
+if [ -z "$collection" ]; then
+	exec "$fallback" "$@"
+fi
+
 locked=$(gdbus call --session \
-	--dest org.freedesktop.secrets \
-	--object-path "$alias_path" \
+	--dest "$service" \
+	--object-path "$collection" \
 	--method org.freedesktop.DBus.Properties.Get \
 	org.freedesktop.Secret.Collection Locked 2>/dev/null) || locked=
 
 case "$locked" in
 *true*)
-	# Bring KeePassXC to the front. wlrctl needs an existing toplevel; if the
-	# window is hidden in the tray, starting the app again shows it.
-	if ! wlrctl window focus org.keepassxc.KeePassXC >/dev/null 2>&1; then
-		if command -v keepassxc >/dev/null 2>&1; then
-			keepassxc >/dev/null 2>&1 &
-			sleep 0.5
-		fi
+	# Bring KeePassXC to the front. wlrctl needs an existing toplevel; if
+	# the window is hidden in the tray, starting the app again shows it.
+	raised=0
+	if command -v wlrctl >/dev/null 2>&1; then
+		wlrctl window focus org.keepassxc.KeePassXC >/dev/null 2>&1 && raised=1
+	fi
+	if [ "$raised" -eq 0 ] && command -v keepassxc >/dev/null 2>&1; then
+		keepassxc >/dev/null 2>&1 &
+		sleep 0.5
 	fi
 
-	# Ask the Secret Service to unlock the collection. The returned prompt
-	# object is what displays the dialog; Prompt.Prompt blocks until the
-	# user answers (or the timeout expires).
+	# Ask the Secret Service to unlock the collection. Prompt.Prompt only
+	# starts the dialog and returns; wait for the collection to report
+	# unlocked before handing over to pinentry-qt.
 	reply=$(gdbus call --session \
-		--dest org.freedesktop.secrets \
-		--object-path /org/freedesktop/secrets \
+		--dest "$service" \
+		--object-path "$service_path" \
 		--method org.freedesktop.Secret.Service.Unlock \
-		"[objectpath '$alias_path']" 2>/dev/null) || reply=
+		"[objectpath '$collection']" 2>/dev/null) || reply=
 
 	prompt=$(printf '%s\n' "$reply" |
 		sed -n "s/.*, objectpath '\([^']*\)').*/\1/p")
 
 	if [ -n "$prompt" ] && [ "$prompt" != / ]; then
-		timeout 120 gdbus call --session \
-			--dest org.freedesktop.secrets \
+		gdbus call --session \
+			--dest "$service" \
 			--object-path "$prompt" \
 			--method org.freedesktop.Secret.Prompt.Prompt '""' \
+			>/dev/null 2>&1
+
+		# Wait up to 120 s for the database to unlock. If wlrctl is
+		# available, stop early when the unlock dialog closes and the
+		# collection is still locked (the user cancelled).
+		seen_dialog=0
+		i=0
+		while [ "$i" -lt 120 ]; do
+			locked=$(gdbus call --session \
+				--dest "$service" \
+				--object-path "$collection" \
+				--method org.freedesktop.DBus.Properties.Get \
+				org.freedesktop.Secret.Collection Locked 2>/dev/null) || locked=
+			case "$locked" in
+			*false*) break ;;
+			esac
+
+			if command -v wlrctl >/dev/null 2>&1; then
+				if wlrctl window list 2>/dev/null |
+					grep -q 'Unlock Database - KeePassXC'; then
+					seen_dialog=1
+				elif [ "$seen_dialog" -eq 1 ]; then
+					break
+				fi
+			fi
+
+			sleep 1
+			i=$((i + 1))
+		done
+
+		# Clean up a prompt that may still be pending (KeePassXC leaves
+		# it behind when the Prompt.Prompt connection has gone away).
+		gdbus call --session \
+			--dest "$service" \
+			--object-path "$prompt" \
+			--method org.freedesktop.Secret.Prompt.Dismiss \
 			>/dev/null 2>&1
 	fi
 	;;
