@@ -184,7 +184,7 @@ no right ctrl).
 ### XDG defaults
 
 - `.config/mimeapps.list`, `.config/wlroots-mimeapps.list` — default
-  applications (Thunderbird for mail/calendar via the packaged
+  applications (Thunderbird for mail/calendar/news/feeds via the packaged
   `thunderbird.desktop`, so the IDs work on every host; sioyek for PDFs).
 - `.config/user-dirs.dirs` — XDG directory layout used by `xdg-user-dir`.
 - `.config/autostart/org.keepassxc.KeePassXC.desktop` — launched by the labwc
